@@ -1,44 +1,43 @@
-ARG LLAMA_SRCDIR="/usr/src/llama.cpp-1.0.0"
-ARG LLAMA_BUILDDIR="/usr/src/llama.cpp-1.0.0/build"
-ARG LLAMA_INSTALLDIR="/usr/src/llama.cpp-1.0.0/install"
+ARG LLAMA_VERSION=1.0.0
 
-FROM debian:stable-slim AS build
+FROM debian:stable-slim AS fetch
+
+ARG LLAMA_VERSION
+ARG ROCM_LLVM_TARGET
+ARG ROCM_VERSION=7.13.0
 ARG DEBIAN_FRONTEND=noninteractive
+# ARG HIPCXX=/opt/rocm/lib/llvm/bin/clang
+# ARG HIP_PATH=/opt/rocm
 
-RUN apt update
+ADD --unpack=true https://repo.amd.com/rocm/tarball/therock-dist-linux-${ROCM_LLVM_TARGET}-${ROCM_VERSION}.tar.gz /opt/rocm
+ADD --unpack=true https://github.com/ggml-org/llama.cpp/archive/refs/tags/v${LLAMA_VERSION}.tar.gz /usr/src/
 
-# Must-haves
-RUN apt install -y --no-install-recommends wget ca-certificates tar gzip
+FROM fetch AS base
 
 # llama.cpp build dependencies
-RUN apt install -y --no-install-recommends cmake build-essential clang libssl-dev
+RUN rm -f /etc/apt/apt.conf.d/docker-clean; echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt update && \
+    apt install -y --no-install-recommends \
+        cmake \
+        clang \
+        gcc \
+        g++ \
+        libssl-dev \
+        ninja-build
 
-# ROCm
-RUN wget -qO /tmp/rocm.tar.gz https://repo.amd.com/rocm/tarball/therock-dist-linux-gfx110X-all-7.13.0.tar.gz
-RUN <<EOF
-mkdir /opt/rocm
-tar -xzf /tmp/rocm.tar.gz -C /opt/rocm
-rm /tmp/rocm.tar.gz
-EOF
+FROM base AS build
 
-# llama.cpp
-RUN wget -qO /tmp/llama.cpp.tar.gz https://github.com/ggml-org/llama.cpp/archive/refs/tags/v1.0.0.tar.gz
-RUN <<EOF
-tar -xzf /tmp/llama.cpp.tar.gz -C /usr/src/
-rm /tmp/llama.cpp.tar.gz
-EOF
+ARG LLAMA_VERSION
 
-ARG HIPCXX=/opt/rocm/lib/llvm/bin/clang
-ARG HIP_PATH=/opt/rocm
-
-ARG LLAMA_SRCDIR
-ARG LLAMA_BUILDDIR
-ARG LLAMA_INSTALLDIR
-
-RUN \
+RUN --mount=type=cache,target=/usr/src/llama.cpp-${LLAMA_VERSION}/build \
+    HIPCXX=/opt/rocm/lib/llvm/bin/clang \
+    HIP_PATH=/opt/rocm \
     cmake \
-        -S ${LLAMA_SRCDIR} \
-        -B ${LLAMA_BUILDDIR} \
+        -S /usr/src/llama.cpp-${LLAMA_VERSION} \
+        -B /usr/src/llama.cpp-${LLAMA_VERSION}/build \
+        -G Ninja \
         -DGGML_HIP=ON \
         -DGGML_BLAS=OFF \
         -DGGML_CUDA=OFF \
@@ -48,29 +47,34 @@ RUN \
         -DGGML_METAL=OFF \
         -DGGML_SYCL=OFF \
         -DGGML_MUSA=OFF \
-        -DGPU_TARGETS=gfx1100 \
+        -DGPU_TARGETS=${ROCM_LLVM_TARGET} \
         -DLLAMA_BUILD_TESTS=OFF \
         -DLLAMA_BUILD_EXAMPLES=OFF \
         -DLLAMA_BUILD_UI=OFF \
         -DLLAMA_USE_PREBUILT_UI=OFF \
         -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_INSTALL_PREFIX=${LLAMA_INSTALLDIR} && \
-    cmake --build ${LLAMA_BUILDDIR} --config Release -j 16 && \
-    cmake --install ${LLAMA_BUILDDIR} --config Release
+        -DCMAKE_INSTALL_PREFIX=/usr/src/llama.cpp-${LLAMA_VERSION}/install && \
+    cmake --build /usr/src/llama.cpp-${LLAMA_VERSION}/build --config Release -j $(nproc) && \
+    cmake --install /usr/src/llama.cpp-${LLAMA_VERSION}/build --config Release
 
 FROM debian:stable-slim
 
-ARG LLAMA_INSTALLDIR
+ARG LLAMA_VERSION
+ARG DEBIAN_FRONTEND=noninteractive
 
 COPY --from=build /opt/rocm/ /opt/rocm/
-COPY --from=build ${LLAMA_INSTALLDIR}/bin/ /usr/bin/
-COPY --from=build ${LLAMA_INSTALLDIR}/include/ /usr/include/
-COPY --from=build ${LLAMA_INSTALLDIR}/lib/ /usr/lib/x86_64-linux-gnu/
+COPY --from=build /usr/src/llama.cpp-${LLAMA_VERSION}/install/bin/ /usr/bin/
+COPY --from=build /usr/src/llama.cpp-${LLAMA_VERSION}/install/include/ /usr/include/
+COPY --from=build /usr/src/llama.cpp-${LLAMA_VERSION}/install/lib/ /usr/lib/x86_64-linux-gnu/
 
-RUN apt update
-
-# ROCm runtime dependencies
-RUN apt install -y --no-install-recommends libatomic1 libquadmath0 python3
+RUN rm -f /etc/apt/apt.conf.d/docker-clean; echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt update && \
+    apt install -y --no-install-recommends \
+        libatomic1 \
+        libquadmath0 \
+        python3
 
 RUN echo '/opt/rocm/lib' >> /etc/ld.so.conf && ldconfig
 

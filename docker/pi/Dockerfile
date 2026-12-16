@@ -1,23 +1,23 @@
+ARG NODE_VERSION=26.13.1
+
 FROM debian:stable-slim
 
 ARG DEBIAN_FRONTEND=noninteractive
+ARG NODE_VERSION
 
-# Default
-RUN apt update && apt upgrade -y
+ADD --unpack=true https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz /opt/
 
-# Dependencies
-RUN apt install -y curl ca-certificates xz-utils libatomic1 fd-find ripgrep
-RUN ln -s /usr/bin/fdfind /usr/bin/fd
+RUN rm -f /etc/apt/apt.conf.d/docker-clean; echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt update && \
+    apt install -y --no-install-recommends \
+        libatomic1 \
+        fd-find \
+        ripgrep && \
+    ln -s /usr/bin/fdfind /usr/bin/fd
 
-# Download and extract nodejs
-RUN <<EOF
-curl --fail --show-error --silent --location --output /tmp/node-v26.13.1-linux-x64.tar.xz \
-    https://nodejs.org/dist/v26.13.1/node-v26.13.1-linux-x64.tar.xz
-tar -xf /tmp/node-v26.13.1-linux-x64.tar.xz -C /opt/
-rm /tmp/node-v26.13.1-linux-x64.tar.xz
-EOF
-
-ENV PATH="/opt/node-v26.13.1-linux-x64/bin:${PATH}"
+ENV PATH="/opt/node-v${NODE_VERSION}-linux-x64/bin:${PATH}"
 
 RUN npm install -g --ignore-scripts --no-fund --loglevel=error --no-audit --progress=false "@earendil-works/pi-coding-agent"
 
